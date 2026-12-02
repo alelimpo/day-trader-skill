@@ -41,7 +41,7 @@ class Repo(unittest.TestCase):
     def test_root_matches_the_reel(self):
         local = (".git", ".pytest_cache", "__pycache__")  # artefatti locali, ignorati da .gitignore
         root = sorted(d for d in os.listdir(ROOT) if not d.startswith(local))
-        self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "bridge", "tests"] + SKILLS))
+        self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "bridge", "research", "tests"] + SKILLS))
 
     def test_frontmatter_name_and_description(self):
         for s in SKILLS:
