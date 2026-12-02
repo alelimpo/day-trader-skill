@@ -1,0 +1,10 @@
+{
+  "environment": "SIM",
+  "app_key": "",
+  "redirect_uri": "http://localhost:12321/redirect",
+  "auth_endpoint": "https://sim.logonvalidation.net/authorize",
+  "token_endpoint": "https://sim.logonvalidation.net/token",
+  "rest_base": "https://gateway.saxobank.com/sim/openapi",
+  "streaming_base": "wss://sim-streaming.saxobank.com/sim/oapi/streaming/ws",
+  "token_store": "bridge/config/saxo.tokens.json"
+}

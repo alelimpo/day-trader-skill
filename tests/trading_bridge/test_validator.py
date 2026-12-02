@@ -63,7 +63,7 @@ def test_format(kw, word):
 
 def test_lot_size():
     v = check(order(qty=250), ctx(instrument=dc.replace(ENI, lot=100)), L)
-    assert blocked_by(v, "lotto")
+    assert blocked_by(v, "passo 100")
 
 
 @pytest.mark.parametrize("inst,word", [
@@ -164,19 +164,19 @@ def test_position_cap():
 
 def test_stop_required_and_side():
     assert blocked_by(check(order(plan_stop=None), ctx(), L), "manca lo stop")
-    assert blocked_by(check(order(plan_stop=D("14.300")), ctx(), L), "non sotto")
+    assert blocked_by(check(order(plan_stop=D("14.300")), ctx(), L), "lato sbagliato")
 
 
 def test_loss_includes_fees():
     v = check(order(qty=350), ctx(), L)   # 46,90 di rischio prezzo + 4 di commissioni = 50,90
-    assert v.metrics["fees_round_trip_eur"] == D("4.00")
+    assert v.metrics["costs_round_trip_eur"] == D("4.00")
     assert blocked_by(v, "perdita")
 
 
 def test_fee_drag_blocks_small_trades_on_fixed_profile():
     fixed = dc.replace(L, fees=FeeModel(pct=D(0), min_eur=D("5"), max_eur=D("5")), min_order_eur=D("500"))
     v = check(order(qty=50, plan_stop=D("13.900"), plan_target=D("14.700")), ctx(), fixed)
-    assert blocked_by(v, "commissioni")
+    assert blocked_by(v, "costi")
 
 
 def test_reward_risk_net_of_fees():
@@ -277,3 +277,101 @@ def test_saxo_tick_scheme_takes_precedence():
 def test_etf_excluded_by_default():
     etf = Instrument(ticker="CSSPX", market="ETF", group="ETF")
     assert blocked_by(check(order(ticker="CSSPX"), ctx(instrument=etf), L), "non ammesso")
+
+
+# ---------------------------------------------------------------- CFD su indice (Saxo)
+
+GER = Instrument(ticker="GER40", market="CFD_INDEX", group="CfdOnIndex", lot=D("0.1"),
+                 point_value=D(1), margin_rate=D("0.05"), default_tick=D("0.1"))
+STX = dc.replace(GER, ticker="EU50")
+
+
+def cfd_order(**kw):
+    base = dict(ticker="GER40", side="buy", qty=D("0.1"), order_type="limit", limit_price=D("25500.0"),
+                plan_stop=D("25470.0"), plan_target=D("25560.0"))
+    base.update(kw)
+    return OrderRequest(**base)
+
+
+def cfd_ctx(**kw):
+    base = dict(now=NOW, instrument=GER,
+                quote=Quote(last=D("25500.0"), bid=D("25499.5"), ask=D("25500.5"), ts=NOW - dt.timedelta(seconds=1)),
+                cash_eur=D("10000"))
+    base.update(kw)
+    return Context(**base)
+
+
+def test_cfd_long_passes_with_margin_and_spread_cost():
+    v = check(cfd_order(), cfd_ctx(), L)
+    assert v.passed, v.blocks
+    assert v.metrics["notional_eur"] == D("2550.00")
+    assert v.metrics["margin_eur"] == D("127.50")
+    assert v.metrics["costs_round_trip_eur"] == D("0.10")       # 1 punto di spread x 0,1 contratti
+    assert v.metrics["max_loss_eur"] == D("3.10")
+
+
+def test_cfd_short_passes_and_checks_sides():
+    short = cfd_order(side="sell", qty=D("0.2"), plan_stop=D("25530.0"), plan_target=D("25440.0"))
+    v = check(short, cfd_ctx(), L)
+    assert v.passed and v.lane == "entry", v.blocks
+    assert blocked_by(check(dc.replace(short, plan_stop=D("25470.0")), cfd_ctx(), L), "lato sbagliato")
+    assert blocked_by(check(dc.replace(short, plan_target=D("25560.0")), cfd_ctx(), L), "target")
+    assert blocked_by(check(short, cfd_ctx(), dc.replace(L, allow_short_cfd=False)), "short")
+
+
+@pytest.mark.parametrize("qty,word", [(D("0.05"), "minimo"), (D("0.15"), "passo"), (0.1, "esatta")])
+def test_cfd_fractional_qty(qty, word):
+    assert blocked_by(check(cfd_order(qty=qty), cfd_ctx(), L), word)
+
+
+def test_cfd_min_order_only_for_shares():
+    eu = cfd_order(ticker="EU50", limit_price=D("5700.0"), plan_stop=D("5690.0"), plan_target=D("5720.0"))
+    q = Quote(last=D("5700.0"), bid=D("5699.3"), ask=D("5700.8"), ts=NOW)
+    v = check(eu, cfd_ctx(instrument=STX, quote=q), L)
+    assert v.passed, v.blocks          # 570 EUR di nozionale, sotto min_order_eur ma ammesso
+
+
+def test_cfd_margin_and_exposure():
+    assert blocked_by(check(cfd_order(), cfd_ctx(cash_eur=D("200")), L), "margine")
+    assert blocked_by(check(cfd_order(), cfd_ctx(margin_used_eur=D("4900")), L), "margine")
+    wide = dc.replace(L, max_order_eur=D("100000"))
+    assert blocked_by(check(cfd_order(), cfd_ctx(position_value_eur=D("28000")), wide), "leva")
+    assert blocked_by(check(cfd_order(), cfd_ctx(instrument=dc.replace(GER, margin_rate=None)), L), "margine")
+
+
+def test_cfd_extended_hours_exit_only():
+    late = dt.datetime(2026, 12, 2, 20, 0, tzinfo=ROME)
+    q = Quote(last=D("25500.0"), bid=D("25499.0"), ask=D("25501.0"), ts=late)
+    v = check(cfd_order(), cfd_ctx(now=late, quote=q), L)
+    assert blocked_by(v, "extended")
+    cover = cfd_order(side="buy", qty=D("0.2"))
+    v = check(cover, cfd_ctx(now=late, quote=q, position_qty=D("-0.2")), L)
+    assert v.passed and v.lane == "exit", v.blocks
+    assert any("extended" in w for w in v.warnings)
+
+
+def test_cfd_reversal_is_an_entry_and_blocked():
+    v = check(cfd_order(qty=D("0.3")), cfd_ctx(position_qty=D("-0.1")), L)
+    assert v.lane == "entry" and blocked_by(v, "inversione")
+
+
+def test_cfd_needs_saxo_tick():
+    v = check(cfd_order(), cfd_ctx(instrument=dc.replace(GER, default_tick=None)), L)
+    assert blocked_by(v, "TickSizeScheme")
+    v = check(cfd_order(limit_price=D("25500.05")), cfd_ctx(), L)
+    assert blocked_by(v, "tick")
+
+
+def test_cfd_disclaimer_blocks_entries():
+    assert blocked_by(check(cfd_order(), cfd_ctx(disclaimer_pending=True), L), "disclaimer")
+
+
+def test_cfd_italy40_fixed_extra_cost():
+    ita = dc.replace(GER, ticker="IT40", margin_rate=D("0.10"), extra_cost_per_side_eur=D("1"), default_tick=D("1"))
+    o = cfd_order(ticker="IT40", limit_price=D("43000"), plan_stop=D("42960"), plan_target=D("43080"))
+    q = Quote(last=D("43000"), bid=D("42997"), ask=D("43003"), ts=NOW)
+    v = check(o, cfd_ctx(instrument=ita, quote=q), L)
+    # a 0,1 contratti la Tobin fissa mangia un terzo del guadagno: il validatore lo ferma
+    assert blocked_by(v, "costi") and blocked_by(v, "reward:risk")
+    assert v.metrics["costs_round_trip_eur"] == D("2.60")   # spread 6 x 0,1 + 1 EUR per lato
+    assert v.metrics["margin_eur"] == D("430.00")

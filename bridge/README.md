@@ -3,9 +3,11 @@
 Bridge tra day-trader-skill e il broker. Broker scelto: **Saxo** (OpenAPI REST + streaming,
 ambiente SIM). Architettura completa nel documento di progetto "Architettura del bridge Saxo".
 
-Stato: **validatore deterministico**. Client Saxo (OAuth, REST, streaming), router,
-supervisore, mock e server MCP arrivano negli step successivi. Il validatore non dipende dal
-broker: conosce il mercato (Borsa Italiana) e riceve commissioni e tick dello strumento come dati.
+Stato: **validatore deterministico** per due classi di strumenti: azioni di Euronext Milan e
+**CFD su indice** (Germany 40, EU Stocks 50, Italy 40) a frazioni di contratto, long e short.
+Client Saxo (OAuth PKCE, REST, streaming), router, supervisore, mock e server MCP arrivano negli
+step successivi. Il validatore non dipende dal broker: riceve tick, lotto, valore del punto e
+margine dello strumento come dati (in produzione dall'anagrafica Saxo).
 
 ## Cosa c'e'
 
@@ -30,6 +32,15 @@ reward:risk netto, cassa con cuscinetto, perdita giornaliera realizzata e caso p
 e ordini al giorno, duplicati (anche ordine identico entro 15 s, che Saxo respinge), niente short,
 e per le modifiche l'antifrequenza (tassa HFT).
 
+CFD su indice, in aggiunta o al posto delle regole sopra: quantita' frazionaria (minimo e passo
+dall'anagrafica, es. 0,1), nozionale = quantita' x prezzo x valore del punto, nessun minimo in EUR,
+esposizione massima per strumento (`max_cfd_exposure_pct`), margine ESMA (5% indici principali,
+10% Italy 40) contro al massimo `margin_buffer_pct` della cassa invece del controvalore pieno,
+costo = spread x quantita' + costi fissi per lato (Tobin su Italy 40) + `cfd_fees`, short ammessi
+(`allow_short_cfd`) con stop sopra e target sotto, niente inversioni in un solo ordine, tick
+obbligatorio da Saxo, entrate solo 09:00-17:30 (fuori, fase `extended`: solo uscite), stop se Saxo
+chiede di accettare un disclaimer.
+
 Uscite e revoche: solo formato, tick, quantita' e strumento. Il resto diventa un avviso: uscire
 deve essere sempre possibile. Una revoca troppo ravvicinata non viene bloccata ma ritardata.
 
@@ -43,6 +54,10 @@ cp bridge/config/limits.example.json bridge/config/limits.json   # poi modifical
 
 `limits.json` e' ignorato da git. Chiavi sconosciute o valori incoerenti fermano l'avvio.
 Verifica le commissioni (`fees`) sul tuo profilo.
+
+Credenziali Saxo: `cp bridge/config/saxo.example.json bridge/config/saxo.local.json` e inserisci
+l'AppKey dell'app PKCE. Il file e' ignorato da git e resta solo sul tuo PC; i token OAuth sono
+salvati accanto, mai nel repository e mai in chat.
 
 ## Test
 

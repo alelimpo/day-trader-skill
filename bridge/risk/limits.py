@@ -43,9 +43,11 @@ class FeeModel:
 class Limits:
     # --- capitale e dimensione ---
     capital_eur: Decimal = Decimal("10000")          # capitale dedicato (in SHADOW e' il conto virtuale)
-    min_order_eur: Decimal = Decimal("2000")         # sotto questa cifra le commissioni mangiano il trade
+    min_order_eur: Decimal = Decimal("2000")         # solo azioni: sotto questa cifra le commissioni pesano troppo
     max_order_eur: Decimal = Decimal("8000")
-    max_position_pct: Decimal = Decimal("80")        # di capital_eur, per singolo titolo
+    max_position_pct: Decimal = Decimal("80")        # azioni: controvalore per titolo / capital_eur
+    max_cfd_exposure_pct: Decimal = Decimal("300")   # CFD: esposizione nominale per strumento / capital_eur (leva 3x)
+    margin_buffer_pct: Decimal = Decimal("50")       # CFD: margine usato al massimo meta' della cassa (chiusura forzata ESMA al 50%)
     cash_buffer_pct: Decimal = Decimal("5")
     max_fee_pct_of_notional: Decimal = Decimal("0.50")   # commissioni andata+ritorno / controvalore, in %
     max_fee_pct_of_reward: Decimal = Decimal("25")       # commissioni / guadagno lordo al target, in %
@@ -72,14 +74,16 @@ class Limits:
     min_seconds_between_actions: Decimal = Decimal("1.0")   # per lo stesso ordine
     max_modify_cancel_ratio_pct: Decimal = Decimal("50")    # controvalore modificato+revocato / inviato, per titolo
     # --- universo ---
-    allowed_markets: tuple[str, ...] = ("MTA",)      # ETF esclusi: in Italia i loro guadagni sono redditi
-    allowed_groups: tuple[str, ...] = ("EQU",)       # di capitale e non compensano le minusvalenze
+    allowed_markets: tuple[str, ...] = ("CFD_INDEX", "MTA")   # ETF esclusi: in Italia i loro guadagni sono
+    allowed_groups: tuple[str, ...] = ("CfdOnIndex", "EQU")   # redditi di capitale e non compensano le minus
     duplicate_window_s: int = 15                     # Saxo respinge con 409 un ordine identico entro 15 s
     allowed_currencies: tuple[str, ...] = ("EUR",)
     allowed_tickers: tuple[str, ...] = ()            # vuoto = tutti quelli che passano i filtri sopra
     blocked_tickers: tuple[str, ...] = ()
-    allow_short: bool = False
-    fees: FeeModel = field(default_factory=FeeModel)
+    allow_short: bool = False                        # azioni
+    allow_short_cfd: bool = True                     # CFD su indice: la strategia momentum e' long e short
+    fees: FeeModel = field(default_factory=FeeModel)                       # azioni: 2 EUR a ordine (Saxo)
+    cfd_fees: FeeModel = field(default_factory=lambda: FeeModel(Decimal(0), Decimal(0), Decimal(0)))  # CFD indice Saxo: solo spread
 
 
 class LimitsError(ValueError):
@@ -99,7 +103,7 @@ def load_limits(path: str | pathlib.Path) -> Limits:
         raise LimitsError(f"chiavi sconosciute in {path}: {sorted(unknown)}")
     kw = {}
     for k, v in raw.items():
-        if k == "fees":
+        if k in ("fees", "cfd_fees"):
             fk = set(v) - {"pct", "min_eur", "max_eur"}
             if fk:
                 raise LimitsError(f"chiavi sconosciute in fees: {sorted(fk)}")
@@ -122,5 +126,7 @@ def _sanity(l: Limits) -> None:
         raise LimitsError("max_loss_per_trade_eur > max_daily_loss_eur")
     if not (l.no_entries_before < l.no_entries_after < l.flat_by <= "17:29"):
         raise LimitsError("orari incoerenti: serve no_entries_before < no_entries_after < flat_by <= 17:29")
+    if not (0 < l.margin_buffer_pct <= 100):
+        raise LimitsError("margin_buffer_pct deve stare tra 0 e 100")
     if l.min_seconds_between_actions < Decimal("0.6"):
         raise LimitsError("min_seconds_between_actions sotto 0,6 s: rischio tassa HFT")

@@ -3,6 +3,8 @@
   "min_order_eur": "2000",
   "max_order_eur": "8000",
   "max_position_pct": "80",
+  "max_cfd_exposure_pct": "300",
+  "margin_buffer_pct": "50",
   "cash_buffer_pct": "5",
   "max_fee_pct_of_notional": "0.50",
   "max_fee_pct_of_reward": "25",
@@ -24,21 +26,29 @@
   "min_seconds_between_actions": "1.0",
   "max_modify_cancel_ratio_pct": "50",
   "allowed_markets": [
+    "CFD_INDEX",
     "MTA"
   ],
   "allowed_groups": [
+    "CfdOnIndex",
     "EQU"
   ],
+  "duplicate_window_s": 15,
   "allowed_currencies": [
     "EUR"
   ],
   "allowed_tickers": [],
   "blocked_tickers": [],
   "allow_short": false,
+  "allow_short_cfd": true,
   "fees": {
     "pct": "0",
     "min_eur": "2.00",
     "max_eur": "2.00"
   },
-  "duplicate_window_s": 15
+  "cfd_fees": {
+    "pct": "0",
+    "min_eur": "0",
+    "max_eur": "0"
+  }
 }

@@ -7,6 +7,11 @@ Orari da borsaitaliana.it (Euronext Milan) e directa.it (ETFplus), verificati il
   fino alle 17:40.
 - ETFplus: pre-apertura fino alle 09:04 circa, continua 09:04-17:30, chiusura come sopra.
 
+- CFD su indice europeo (Saxo Germany 40, EU Stocks 50, Italy 40): quotano circa 01:15-22:00,
+  ma qui la fase ``continuous`` coincide con la seduta a contanti del sottostante, 09:00-17:30,
+  quando gli spread sono minimi. Fuori da quella finestra la fase e' ``extended``: il validatore
+  ammette solo uscite. Orari esatti da confermare con il TradingSchedule di Saxo.
+
 Le fasi d'asta hanno fine casuale: qui si usa il limite piu' prudente (fine piu' tardiva per
 l'apertura, inizio esatto per la chiusura). Le aste di volatilita' non sono prevedibili:
 arrivano dal datafeed (``PRICE_AUCT``) e il validatore le riceve come stato del titolo.
@@ -32,6 +37,7 @@ class Phase(str, Enum):
     CONTINUOUS = "continuous"
     CLOSING_AUCTION = "closing_auction"
     TRADING_AT_LAST = "trading_at_last"
+    EXTENDED = "extended"          # CFD fuori dalla seduta a contanti del sottostante
 
 
 @dataclass(frozen=True)
@@ -47,6 +53,9 @@ SESSIONS: dict[str, Session] = {
     "MTA": Session(dt.time(7, 30), dt.time(9, 0, 31), dt.time(17, 30), dt.time(17, 35, 31), dt.time(17, 40)),
     "ETF": Session(dt.time(7, 30), dt.time(9, 4, 1), dt.time(17, 30), dt.time(17, 35, 31), dt.time(17, 40)),
 }
+
+
+CFD_INDEX_HOURS = (dt.time(1, 15), dt.time(9, 0), dt.time(17, 30), dt.time(22, 0))
 
 
 def easter(year: int) -> dt.date:
@@ -94,8 +103,15 @@ def phase(when: dt.datetime, market: str = "MTA",
     local = to_rome(when)
     if not is_trading_day(local.date(), extra_closures):
         return Phase.CLOSED
-    s = SESSIONS[market]
     t = local.time()
+    if market == "CFD_INDEX":
+        start, cash_open, cash_close, end = CFD_INDEX_HOURS
+        if cash_open <= t < cash_close:
+            return Phase.CONTINUOUS
+        if start <= t < end:
+            return Phase.EXTENDED
+        return Phase.CLOSED
+    s = SESSIONS[market]
     if t < s.pre_open:
         return Phase.CLOSED
     if t < s.continuous_start:
