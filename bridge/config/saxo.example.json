@@ -1,7 +1,8 @@
 {
   "environment": "SIM",
   "app_key": "",
-  "redirect_uri": "http://localhost:12321/redirect",
+  "redirect_uri": "http://localhost/redirect",
+  "redirect_port": 12321,
   "auth_endpoint": "https://sim.logonvalidation.net/authorize",
   "token_endpoint": "https://sim.logonvalidation.net/token",
   "rest_base": "https://gateway.saxobank.com/sim/openapi",

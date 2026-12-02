@@ -56,7 +56,9 @@ cp bridge/config/limits.example.json bridge/config/limits.json   # poi modifical
 Verifica le commissioni (`fees`) sul tuo profilo.
 
 Credenziali Saxo: `cp bridge/config/saxo.example.json bridge/config/saxo.local.json` e inserisci
-l'AppKey dell'app PKCE. Il file e' ignorato da git e resta solo sul tuo PC; i token OAuth sono
+l'AppKey dell'app PKCE. Sul portale Saxo la redirect si registra senza porta
+(`http://localhost/redirect`): con PKCE Saxo accetta qualsiasi porta, e il bridge ascolta
+su `redirect_port` (default 12321). Il file e' ignorato da git e resta solo sul tuo PC; i token OAuth sono
 salvati accanto, mai nel repository e mai in chat.
 
 ## Test
