@@ -1,0 +1,250 @@
+"""Un test per ogni regola del validatore. Scenario base: entrata long su ENI che passa."""
+
+import dataclasses as dc
+import datetime as dt
+from decimal import Decimal as D
+
+import pytest
+
+from bridge.market.calendar import ROME
+from bridge.risk.limits import FeeModel, Limits
+from bridge.risk.validator import (Context, DayStats, Instrument, OrderActivity, OrderRequest,
+                                   Quote, check)
+
+NOW = dt.datetime(2026, 12, 2, 10, 30, tzinfo=ROME)
+ENI = Instrument(ticker="ENI", market="MTA", group="EQU", liquidity_band=6)
+L = Limits()
+
+
+def order(**kw):
+    base = dict(ticker="ENI", side="buy", qty=250, order_type="limit", limit_price=D("14.236"),
+                plan_stop=D("14.102"), plan_target=D("14.504"))
+    base.update(kw)
+    return OrderRequest(**base)
+
+
+def ctx(**kw):
+    base = dict(now=NOW, instrument=ENI,
+                quote=Quote(last=D("14.236"), bid=D("14.234"), ask=D("14.238"), ts=NOW - dt.timedelta(seconds=2)),
+                cash_eur=D("10000"), position_qty=0)
+    base.update(kw)
+    return Context(**base)
+
+
+def blocked_by(v, word):
+    return any(word in b for b in v.blocks)
+
+
+def test_base_entry_passes():
+    v = check(order(), ctx(), L)
+    assert v.passed, v.blocks
+    assert v.lane == "entry"
+    assert v.metrics["max_loss_eur"] <= L.max_loss_per_trade_eur
+    assert v.metrics["reward_risk_net"] >= L.min_reward_risk
+
+
+def test_deterministic():
+    assert check(order(), ctx(), L).as_dict() == check(order(), ctx(), L).as_dict()
+
+
+# ---------------------------------------------------------------- formato e universo
+
+@pytest.mark.parametrize("kw,word", [
+    (dict(qty=0), "quantita'"),
+    (dict(qty=2.5), "quantita'"),
+    (dict(side="hold"), "lato"),
+    (dict(order_type="limit", limit_price=None), "prezzo limite"),
+    (dict(ticker="ENI.MI"), "formato Directa"),
+])
+def test_format(kw, word):
+    v = check(order(**kw), ctx(), L)
+    assert not v.passed and blocked_by(v, word)
+
+
+def test_lot_size():
+    v = check(order(qty=250), ctx(instrument=dc.replace(ENI, lot=100)), L)
+    assert blocked_by(v, "lotto")
+
+
+@pytest.mark.parametrize("inst,word", [
+    (dc.replace(ENI, market="SEDEX"), "mercato"),
+    (dc.replace(ENI, group="CW"), "tipo"),
+    (dc.replace(ENI, currency="USD"), "valuta"),
+])
+def test_universe(inst, word):
+    assert blocked_by(check(order(), ctx(instrument=inst), L), word)
+
+
+def test_blocked_and_allowed_lists():
+    assert blocked_by(check(order(), ctx(), dc.replace(L, blocked_tickers=("ENI",))), "bloccati")
+    assert blocked_by(check(order(), ctx(), dc.replace(L, allowed_tickers=("ISP",))), "ammessi")
+
+
+# ---------------------------------------------------------------- stato, fase, finestra
+
+def test_kill_switch_and_darwin():
+    assert blocked_by(check(order(), ctx(kill_switch=True), L), "kill switch")
+    assert blocked_by(check(order(), ctx(darwin_ok=False), L), "Darwin")
+
+
+@pytest.mark.parametrize("h,m,word", [
+    (8, 45, "fase"),          # asta di apertura
+    (9, 10, "finestra"),      # prima delle 09:15
+    (17, 5, "finestra"),      # dopo le 17:00
+    (17, 31, "fase"),         # asta di chiusura
+])
+def test_session_rules(h, m, word):
+    t = NOW.replace(hour=h, minute=m)
+    q = Quote(last=D("14.236"), bid=D("14.234"), ask=D("14.238"), ts=t)
+    assert blocked_by(check(order(), ctx(now=t, quote=q), L), word)
+
+
+def test_flat_by_margin():
+    lim = dc.replace(L, no_entries_after="17:10")
+    t = NOW.replace(hour=17, minute=5)
+    q = Quote(last=D("14.236"), bid=D("14.234"), ask=D("14.238"), ts=t)
+    assert blocked_by(check(order(), ctx(now=t, quote=q), lim), "flat-by")
+
+
+def test_holiday_closed():
+    t = NOW.replace(month=12, day=24)
+    q = Quote(last=D("14.236"), bid=D("14.234"), ask=D("14.238"), ts=t)
+    assert blocked_by(check(order(), ctx(now=t, quote=q), L), "closed")
+
+
+def test_volatility_auction():
+    q = Quote(last=D("14.236"), bid=None, ask=None, ts=NOW, volatility_auction=True)
+    assert blocked_by(check(order(), ctx(quote=q), L), "volatilita'")
+
+
+# ---------------------------------------------------------------- prezzi e tick
+
+def test_stale_quote():
+    q = Quote(last=D("14.236"), bid=D("14.234"), ask=D("14.238"), ts=NOW - dt.timedelta(seconds=30))
+    assert blocked_by(check(order(), ctx(quote=q), L), "vecchia")
+
+
+def test_wide_spread():
+    q = Quote(last=D("14.236"), bid=D("14.100"), ask=D("14.300"), ts=NOW)
+    assert blocked_by(check(order(), ctx(quote=q), L), "spread")
+
+
+def test_off_tick_prices():
+    assert blocked_by(check(order(limit_price=D("14.237")), ctx(), L), "tick")
+    assert blocked_by(check(order(plan_stop=D("14.101")), ctx(), L), "tick")
+    assert blocked_by(check(order(plan_target=D("14.505")), ctx(), L), "tick")
+
+
+def test_fat_finger():
+    assert blocked_by(check(order(limit_price=D("15.236"), plan_stop=D("15.100"), plan_target=D("15.500")), ctx(), L), "lontano")
+
+
+def test_market_orders_disabled_by_default():
+    v = check(order(order_type="market", limit_price=None), ctx(), L)
+    assert blocked_by(v, "mercato disabilitati")
+
+
+def test_market_order_risk_measured_at_ask():
+    lim = dc.replace(L, allow_market_orders=True)
+    v = check(order(order_type="market", limit_price=None), ctx(), lim)
+    assert v.metrics["notional_eur"] == D("3559.50")   # 250 x ask 14.238
+
+
+# ---------------------------------------------------------------- size, perdita, commissioni
+
+def test_min_and_max_size():
+    assert blocked_by(check(order(qty=100), ctx(), L), "sotto il minimo")
+    assert blocked_by(check(order(qty=600), ctx(), dc.replace(L, max_loss_per_trade_eur=D("150"), max_daily_loss_eur=D("300"))), "oltre il massimo")
+
+
+def test_position_cap():
+    v = check(order(), ctx(position_value_eur=D("5000")), L)
+    assert blocked_by(v, "posizione")
+
+
+def test_stop_required_and_side():
+    assert blocked_by(check(order(plan_stop=None), ctx(), L), "manca lo stop")
+    assert blocked_by(check(order(plan_stop=D("14.300")), ctx(), L), "non sotto")
+
+
+def test_loss_includes_fees():
+    v = check(order(qty=300), ctx(), L)   # 40,20 di rischio prezzo + ~16 di commissioni
+    assert blocked_by(v, "perdita")
+
+
+def test_fee_drag_blocks_small_trades_on_fixed_profile():
+    fixed = dc.replace(L, fees=FeeModel(pct=D(0), min_eur=D("5"), max_eur=D("5")), min_order_eur=D("500"))
+    v = check(order(qty=50, plan_stop=D("13.900"), plan_target=D("14.700")), ctx(), fixed)
+    assert blocked_by(v, "commissioni")
+
+
+def test_reward_risk_net_of_fees():
+    v = check(order(plan_target=D("14.400")), ctx(), L)
+    assert blocked_by(v, "reward:risk")
+
+
+def test_cash_buffer():
+    assert blocked_by(check(order(), ctx(cash_eur=D("3600")), L), "cassa")
+
+
+# ---------------------------------------------------------------- giornata
+
+def test_daily_drawdown_realized():
+    v = check(order(), ctx(day=DayStats(realized_pnl_eur=D("-150"))), L)
+    assert blocked_by(v, "stop per oggi")
+
+
+def test_daily_drawdown_worst_case():
+    v = check(order(), ctx(day=DayStats(realized_pnl_eur=D("-60"), open_risk_eur=D("50"))), L)
+    assert blocked_by(v, "caso peggiore")
+
+
+def test_trade_and_order_counts():
+    assert blocked_by(check(order(), ctx(day=DayStats(entries_today=3)), L), "entrate oggi")
+    assert blocked_by(check(order(), ctx(day=DayStats(orders_today=10)), L), "ordini oggi")
+
+
+def test_duplicate_entry():
+    assert blocked_by(check(order(), ctx(open_entry_tickers=frozenset({"ENI"})), L), "duplicato")
+
+
+def test_short_blocked():
+    v = check(order(side="sell", qty=250), ctx(position_qty=0), L)
+    assert v.lane == "entry" and blocked_by(v, "short")
+
+
+# ---------------------------------------------------------------- uscite: mai bloccate dai limiti
+
+def test_exit_passes_with_warnings_outside_window_and_kill_switch():
+    t = NOW.replace(hour=17, minute=22)
+    q = Quote(last=D("14.236"), bid=D("14.234"), ask=D("14.238"), ts=t)
+    o = OrderRequest(ticker="ENI", side="sell", qty=250, order_type="limit", limit_price=D("14.234"))
+    v = check(o, ctx(now=t, quote=q, position_qty=250, kill_switch=True, day=DayStats(realized_pnl_eur=D("-500"))), L)
+    assert v.lane == "exit" and v.passed, v.blocks
+    assert any("kill switch" in w for w in v.warnings)
+
+
+def test_exit_still_needs_valid_tick():
+    o = OrderRequest(ticker="ENI", side="sell", qty=250, order_type="limit", limit_price=D("14.235"))
+    assert blocked_by(check(o, ctx(position_qty=250), L), "tick")
+
+
+def test_cancel_always_allowed_but_delayed_if_too_fast():
+    o = OrderRequest(ticker="ENI", side="sell", qty=250, action="cancel", order_id="S1")
+    v = check(o, ctx(order_activity=OrderActivity(last_action_ts=NOW - dt.timedelta(seconds=0.3))), L)
+    assert v.passed and v.metrics["delay_s"] > 0
+
+
+# ---------------------------------------------------------------- antifrequenza HFT
+
+def test_modify_too_fast():
+    o = order(action="modify", order_id="B1")
+    v = check(o, ctx(order_activity=OrderActivity(last_action_ts=NOW - dt.timedelta(seconds=0.4))), L)
+    assert blocked_by(v, "hft")
+
+
+def test_modify_ratio():
+    day = DayStats(sent_value_eur={"ENI": D("4000")}, modified_cancelled_value_eur={"ENI": D("2000")})
+    o = order(action="modify", order_id="B1")
+    v = check(o, ctx(day=day, order_activity=OrderActivity(last_action_ts=NOW - dt.timedelta(seconds=30))), L)
+    assert blocked_by(v, "modificato/revocato")
