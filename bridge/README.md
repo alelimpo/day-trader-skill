@@ -18,6 +18,8 @@ margine dello strumento come dati (in produzione dall'anagrafica Saxo).
 | `risk/limits.py` | Limiti immutabili da `config/limits.json`, modello commissioni (default Saxo, 2 EUR a ordine) |
 | `risk/validator.py` | `check(order, context, limits)`: PASS/BLOCK con motivi, funzione pura |
 | `risk/token.py` | Impronta SHA-256 dell'ordine e token HMAC monouso che il router richiede |
+| `saxo/frames.py` | Codifica e decodifica dei frame binari dello streaming Saxo (messaggi di controllo inclusi) |
+| `saxo/mock.py` | Gateway Saxo finto e offline: anagrafica, prezzi, precheck, bracket con OCO, revoche, posizioni, errori 401/409/429/400; server HTTP locale con la sola libreria standard |
 
 ## Le regole
 
