@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+# stato locale del bridge
+bridge/config/limits.json
+*.sqlite
+logs/
+bridge/config/saxo.local.json
+bridge/config/saxo.tokens.json
