@@ -1,7 +1,7 @@
 """Limiti di rischio e modello commissioni.
 
 I limiti sono un oggetto immutabile caricato all'avvio del bridge da un file JSON che solo
-l'utente modifica a mano (``config/limits.json``). Nessun tool dell'agente puo' cambiarli:
+l'utente modifica a mano (``bridge/config/limits.json``). Nessun tool dell'agente puo' cambiarli:
 il bridge non espone scritture su questo file e rifiuta chiavi sconosciute, cosi' un refuso
 non disattiva un controllo in silenzio.
 
@@ -22,14 +22,14 @@ from bridge.market.ticksize import D
 class FeeModel:
     """Commissione per singolo eseguito: ``pct`` del controvalore, tra ``min_eur`` e ``max_eur``.
 
-    Valori di default PRUDENZIALI da verificare sul proprio profilo commissionale Directa.
-    Il ``TRADCONFIRM`` reale osservato mostra 1,50 EUR su un ordine da 21 EUR. Per un profilo
-    a commissione fissa impostare ``pct=0`` e ``min_eur=max_eur=<fissa>``.
+    Default: Saxo, azioni italiane, 2 EUR fissi a ordine sotto i 50.000 EUR di controvalore
+    (da verificare sul proprio profilo). Il costo vero di ogni ordine arriva comunque dal
+    precheck di Saxo. Per un profilo percentuale impostare ``pct`` e i due estremi.
     """
 
-    pct: Decimal = Decimal("0.0019")
-    min_eur: Decimal = Decimal("1.50")
-    max_eur: Decimal = Decimal("18.00")
+    pct: Decimal = Decimal("0")
+    min_eur: Decimal = Decimal("2.00")
+    max_eur: Decimal = Decimal("2.00")
 
     def commission(self, notional) -> Decimal:
         c = D(notional) * self.pct
@@ -51,6 +51,7 @@ class Limits:
     max_fee_pct_of_reward: Decimal = Decimal("25")       # commissioni / guadagno lordo al target, in %
     # --- perdita ---
     require_stop: bool = True
+    require_target: bool = True                      # il bracket Saxo nasce con stop e target insieme
     max_loss_per_trade_eur: Decimal = Decimal("50")  # allo stop, commissioni incluse
     max_daily_loss_eur: Decimal = Decimal("150")     # realizzato netto + rischio aperto
     min_reward_risk: Decimal = Decimal("1.0")        # al netto delle commissioni
@@ -71,8 +72,9 @@ class Limits:
     min_seconds_between_actions: Decimal = Decimal("1.0")   # per lo stesso ordine
     max_modify_cancel_ratio_pct: Decimal = Decimal("50")    # controvalore modificato+revocato / inviato, per titolo
     # --- universo ---
-    allowed_markets: tuple[str, ...] = ("MTA", "ETF")
-    allowed_groups: tuple[str, ...] = ("EQU", "ETF")
+    allowed_markets: tuple[str, ...] = ("MTA",)      # ETF esclusi: in Italia i loro guadagni sono redditi
+    allowed_groups: tuple[str, ...] = ("EQU",)       # di capitale e non compensano le minusvalenze
+    duplicate_window_s: int = 15                     # Saxo respinge con 409 un ordine identico entro 15 s
     allowed_currencies: tuple[str, ...] = ("EUR",)
     allowed_tickers: tuple[str, ...] = ()            # vuoto = tutti quelli che passano i filtri sopra
     blocked_tickers: tuple[str, ...] = ()

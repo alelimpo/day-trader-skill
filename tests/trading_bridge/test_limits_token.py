@@ -8,11 +8,18 @@ from bridge.risk.token import Approvals, TokenError, fingerprint
 from bridge.risk.validator import OrderRequest
 
 
-def test_fee_model_min_max():
+def test_fee_model_default_is_saxo_fixed():
     f = FeeModel()
-    assert f.commission(D("21")) == D("1.50")       # minimo, come nel TRADCONFIRM reale
+    assert f.commission(D("21")) == D("2.00")
+    assert f.commission(D("8000")) == D("2.00")
+    assert f.round_trip(D("8000")) == D("4.00")
+
+
+def test_fee_model_percent_profile():
+    f = FeeModel(pct=D("0.0019"), min_eur=D("1.50"), max_eur=D("18.00"))
+    assert f.commission(D("21")) == D("1.50")
     assert f.commission(D("5000")) == D("9.50")
-    assert f.commission(D("50000")) == D("18.00")   # massimo
+    assert f.commission(D("50000")) == D("18.00")
 
 
 def test_load_limits(tmp_path):

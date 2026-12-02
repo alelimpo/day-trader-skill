@@ -54,7 +54,7 @@ def test_deterministic():
     (dict(qty=2.5), "quantita'"),
     (dict(side="hold"), "lato"),
     (dict(order_type="limit", limit_price=None), "prezzo limite"),
-    (dict(ticker="ENI.MI"), "formato Directa"),
+    (dict(ticker=" eni"), "normalizzato"),
 ])
 def test_format(kw, word):
     v = check(order(**kw), ctx(), L)
@@ -84,7 +84,7 @@ def test_blocked_and_allowed_lists():
 
 def test_kill_switch_and_darwin():
     assert blocked_by(check(order(), ctx(kill_switch=True), L), "kill switch")
-    assert blocked_by(check(order(), ctx(darwin_ok=False), L), "Darwin")
+    assert blocked_by(check(order(), ctx(broker_ok=False), L), "connessione")
 
 
 @pytest.mark.parametrize("h,m,word", [
@@ -168,7 +168,8 @@ def test_stop_required_and_side():
 
 
 def test_loss_includes_fees():
-    v = check(order(qty=300), ctx(), L)   # 40,20 di rischio prezzo + ~16 di commissioni
+    v = check(order(qty=350), ctx(), L)   # 46,90 di rischio prezzo + 4 di commissioni = 50,90
+    assert v.metrics["fees_round_trip_eur"] == D("4.00")
     assert blocked_by(v, "perdita")
 
 
@@ -195,7 +196,7 @@ def test_daily_drawdown_realized():
 
 
 def test_daily_drawdown_worst_case():
-    v = check(order(), ctx(day=DayStats(realized_pnl_eur=D("-60"), open_risk_eur=D("50"))), L)
+    v = check(order(), ctx(day=DayStats(realized_pnl_eur=D("-60"), open_risk_eur=D("60"))), L)
     assert blocked_by(v, "caso peggiore")
 
 
@@ -248,3 +249,31 @@ def test_modify_ratio():
     o = order(action="modify", order_id="B1")
     v = check(o, ctx(day=day, order_activity=OrderActivity(last_action_ts=NOW - dt.timedelta(seconds=30))), L)
     assert blocked_by(v, "modificato/revocato")
+
+
+# ---------------------------------------------------------------- vincoli Saxo
+
+def test_target_required_for_native_bracket():
+    assert blocked_by(check(order(plan_target=None), ctx(), L), "take-profit")
+
+
+def test_duplicate_within_15_seconds():
+    from bridge.risk.token import fingerprint
+    o = order()
+    recent = {fingerprint(o): NOW - dt.timedelta(seconds=5)}
+    assert blocked_by(check(o, ctx(recent_orders=recent), L), "identico")
+    old = {fingerprint(o): NOW - dt.timedelta(seconds=20)}
+    assert check(o, ctx(recent_orders=old), L).passed
+
+
+def test_saxo_tick_scheme_takes_precedence():
+    inst = dc.replace(ENI, tick_scheme=((D("10"), D("0.001")), (D("20"), D("0.005"))), default_tick=D("0.01"))
+    v = check(order(), ctx(instrument=inst), L)     # 14.236 non e' multiplo di 0.005
+    assert blocked_by(v, "tick")
+    ok = order(limit_price=D("14.235"), plan_stop=D("14.100"), plan_target=D("14.505"))
+    assert check(ok, ctx(instrument=inst), L).passed
+
+
+def test_etf_excluded_by_default():
+    etf = Instrument(ticker="CSSPX", market="ETF", group="ETF")
+    assert blocked_by(check(order(ticker="CSSPX"), ctx(instrument=etf), L), "non ammesso")

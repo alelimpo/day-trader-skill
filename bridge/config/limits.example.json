@@ -7,6 +7,7 @@
   "max_fee_pct_of_notional": "0.50",
   "max_fee_pct_of_reward": "25",
   "require_stop": true,
+  "require_target": true,
   "max_loss_per_trade_eur": "50",
   "max_daily_loss_eur": "150",
   "min_reward_risk": "1.0",
@@ -22,11 +23,22 @@
   "allow_market_orders": false,
   "min_seconds_between_actions": "1.0",
   "max_modify_cancel_ratio_pct": "50",
-  "allowed_markets": ["MTA", "ETF"],
-  "allowed_groups": ["EQU", "ETF"],
-  "allowed_currencies": ["EUR"],
+  "allowed_markets": [
+    "MTA"
+  ],
+  "allowed_groups": [
+    "EQU"
+  ],
+  "allowed_currencies": [
+    "EUR"
+  ],
   "allowed_tickers": [],
   "blocked_tickers": [],
   "allow_short": false,
-  "fees": {"pct": "0.0019", "min_eur": "1.50", "max_eur": "18.00"}
+  "fees": {
+    "pct": "0",
+    "min_eur": "2.00",
+    "max_eur": "2.00"
+  },
+  "duplicate_window_s": 15
 }

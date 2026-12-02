@@ -1,4 +1,4 @@
-"""Validatore deterministico: l'unico giudice di cio' che puo' arrivare alla porta 10002.
+"""Validatore deterministico: l'unico giudice di cio' che puo' arrivare al broker.
 
 ``check()`` e' una funzione pura: stesso ordine, stesso contesto, stessi limiti danno sempre
 lo stesso verdetto. Non legge orologi, socket o file: tutto arriva in ``Context``, costruito
@@ -23,8 +23,10 @@ from typing import Optional
 
 from bridge.market import calendar
 from bridge.market.calendar import Phase
-from bridge.market.ticksize import D, ETF_BAND, is_on_tick, tick_size
+from bridge.market.ticksize import D
+from bridge.market.ticksize import tick_size as esma_tick_size
 from bridge.risk.limits import Limits
+from bridge.risk.token import fingerprint
 
 ORDER_TYPES = ("limit", "market", "stop", "stop_limit")
 SIDES = ("buy", "sell")
@@ -53,6 +55,27 @@ class Instrument:
     currency: str = "EUR"
     lot: int = 1
     liquidity_band: int = 6        # 1..6 (Reg. UE 2017/588); ETF azionari: 6
+    # TickSizeScheme di Saxo: ((prezzo massimo, tick), ...) in ordine crescente + tick oltre l'ultimo.
+    # Se presente e' la fonte primaria; altrimenti si usa la tabella ESMA con liquidity_band.
+    tick_scheme: tuple = ()
+    default_tick: Optional[Decimal] = None
+
+
+def tick_size(price, inst: "Instrument") -> Decimal:
+    """Tick dello strumento al prezzo dato: schema Saxo se noto, tabella ESMA altrimenti."""
+    p = D(price)
+    if inst.tick_scheme:
+        for high, tick in inst.tick_scheme:
+            if p <= D(high):
+                return D(tick)
+        if inst.default_tick is not None:
+            return D(inst.default_tick)
+    return esma_tick_size(p, inst.liquidity_band)
+
+
+def is_on_tick(price, inst: "Instrument") -> bool:
+    p = D(price)
+    return p > 0 and p % tick_size(p, inst) == 0
 
 
 @dataclass(frozen=True)
@@ -91,7 +114,8 @@ class Context:
     day: DayStats = field(default_factory=DayStats)
     open_entry_tickers: frozenset = frozenset()  # titoli con un'entrata gia' in corso
     order_activity: Optional[OrderActivity] = None
-    darwin_ok: bool = True                     # heartbeat fresco e DARWIN_STATUS CONN_OK
+    recent_orders: dict = field(default_factory=dict)  # impronta -> istante d'invio (ultimi minuti)
+    broker_ok: bool = True                     # token valido, streaming vivo, heartbeat fresco
     kill_switch: bool = False
     extra_closures: frozenset = frozenset()
 
@@ -144,8 +168,8 @@ def check(o: OrderRequest, ctx: Context, limits: Limits) -> Verdict:
     # ---- stato del sistema ----
     if ctx.kill_switch:
         soft("kill switch attivo: nessuna nuova entrata")
-    if not ctx.darwin_ok:
-        soft("Darwin non in CONN_OK o heartbeat assente")
+    if not ctx.broker_ok:
+        soft("connessione al broker degradata (token, streaming o heartbeat)")
 
     # ---- fase di seduta e finestra ----
     ph = calendar.phase(ctx.now, inst.market, ctx.extra_closures)
@@ -188,8 +212,8 @@ def check(o: OrderRequest, ctx: Context, limits: Limits) -> Verdict:
 
     # ---- tick e distanza dal mercato ----
     for name, p in (("limite", o.limit_price), ("stop", o.stop_price)):
-        if p is not None and not is_on_tick(p, inst.liquidity_band):
-            block(f"tick: prezzo {name} {p} non multiplo del tick {tick_size(p, inst.liquidity_band)}")
+        if p is not None and not is_on_tick(p, inst):
+            block(f"tick: prezzo {name} {p} non multiplo del tick {tick_size(p, inst)}")
     if q is not None:
         for name, p in (("limite", o.limit_price), ("stop", o.stop_price)):
             if p is not None:
@@ -212,6 +236,9 @@ def check(o: OrderRequest, ctx: Context, limits: Limits) -> Verdict:
     if o.side == "sell" and not limits.allow_short:
         block(f"short: vendita di {o.qty} con {ctx.position_qty} in portafoglio, vendite allo scoperto disabilitate")
         return v
+    sent_at = ctx.recent_orders.get(fingerprint(o))
+    if sent_at is not None and (ctx.now - sent_at).total_seconds() < limits.duplicate_window_s:
+        block(f"duplicato: ordine identico inviato meno di {limits.duplicate_window_s} s fa")
     if o.ticker in ctx.open_entry_tickers:
         block(f"duplicato: entrata gia' in corso su {o.ticker}")
 
@@ -231,10 +258,12 @@ def check(o: OrderRequest, ctx: Context, limits: Limits) -> Verdict:
     if stop is None and limits.require_stop:
         block("stop: manca lo stop protettivo del piano")
         return v
-    if stop is not None and not is_on_tick(stop, inst.liquidity_band):
-        block(f"tick: stop del piano {stop} non multiplo del tick {tick_size(stop, inst.liquidity_band)}")
-    if target is not None and not is_on_tick(target, inst.liquidity_band):
-        block(f"tick: target del piano {target} non multiplo del tick {tick_size(target, inst.liquidity_band)}")
+    if target is None and limits.require_target:
+        block("target: manca il take-profit del piano (il bracket nasce con stop e target)")
+    if stop is not None and not is_on_tick(stop, inst):
+        block(f"tick: stop del piano {stop} non multiplo del tick {tick_size(stop, inst)}")
+    if target is not None and not is_on_tick(target, inst):
+        block(f"tick: target del piano {target} non multiplo del tick {tick_size(target, inst)}")
     if stop is not None and stop >= ref:
         block(f"stop: {stop} non sotto il prezzo di entrata {ref}")
         return v
@@ -320,8 +349,8 @@ def _check_format(o: OrderRequest, inst: Instrument, block) -> None:
         block("formato: ordine stop senza prezzo di attivazione valido")
     if o.order_type == "market" and (o.limit_price is not None or o.stop_price is not None):
         block("formato: ordine a mercato con prezzi indicati")
-    if o.ticker != o.ticker.strip().upper() or "." in o.ticker:
-        block(f"formato: ticker {o.ticker!r} non in formato Directa (es. ENI, non ENI.MI)")
+    if not o.ticker or o.ticker != o.ticker.strip().upper():
+        block(f"formato: ticker {o.ticker!r} vuoto o non normalizzato (maiuscolo, senza spazi)")
 
 
 def _check_universe(o: OrderRequest, inst: Instrument, limits: Limits, flag) -> None:

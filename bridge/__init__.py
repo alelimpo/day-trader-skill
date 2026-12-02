@@ -1,1 +1,1 @@
-"""Bridge Directa Darwin per day-trader-skill (vedi docs/directa/)."""
+"""Bridge tra day-trader-skill e il broker (Saxo OpenAPI). Vedi bridge/README.md."""
