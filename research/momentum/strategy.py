@@ -57,20 +57,31 @@ def _t(hhmm: str) -> dt.time:
     return dt.time(int(h), int(m))
 
 
-def price_at(day_bars: pd.DataFrame, when: dt.time, freq_min: int) -> float:
-    """Prezzo all'istante ``when``: apertura della barra che inizia li', o chiusura di quella che vi finisce."""
+def price_at(day_bars: pd.DataFrame, when: dt.time, freq_min: int, session_end: bool = False) -> float:
+    """Prezzo all'istante ``when``: apertura della barra che inizia li', o chiusura di quella che vi finisce.
+
+    ``session_end``: ``when`` e' la fine della seduta. Se nessuna barra inizia o finisce esattamente
+    li' (barre orarie di Yahoo: l'ultima e' 17:00-17:30 ma e' etichettata come barra da 60 minuti)
+    vale la chiusura dell'ultima barra iniziata nell'ultimo intervallo prima di ``when``.
+    """
     times = day_bars.index.time
     hit = np.nonzero(times == when)[0]
     if len(hit):
         return float(day_bars.open.iloc[hit[0]])
-    target = (dt.datetime.combine(dt.date(2000, 1, 1), when) - dt.timedelta(minutes=freq_min)).time()
+    base = dt.datetime.combine(dt.date(2000, 1, 1), when)
+    target = (base - dt.timedelta(minutes=freq_min)).time()
     hit = np.nonzero(times == target)[0]
     if len(hit):
         return float(day_bars.close.iloc[hit[0]])
+    if session_end:
+        hit = np.nonzero((times > target) & (times < when))[0]
+        if len(hit):
+            return float(day_bars.close.iloc[hit[-1]])
     return float("nan")
 
 
 SIGNAL_END = {"first30": "09:30", "on_first30": "09:30", "first60": "10:00", "on_first60": "10:00"}
+SESSION_END = "17:30"
 MARKS = ("09:00", "09:30", "10:00", "16:30", "17:00", "17:20", "17:30")
 
 
@@ -86,7 +97,7 @@ def daily_table(bars: pd.DataFrame, holidays_check: bool = True) -> pd.DataFrame
             continue
         rec = {"date": pd.Timestamp(day)}
         for m in MARKS:
-            rec["p" + m.replace(":", "")] = price_at(sess, _t(m), freq)
+            rec["p" + m.replace(":", "")] = price_at(sess, _t(m), freq, session_end=(m == SESSION_END))
         rows.append(rec)
     df = pd.DataFrame(rows).set_index("date")
     df["prev_close"] = df["p1730"].shift(1)
@@ -174,6 +185,8 @@ def simulate_eur(tr: pd.DataFrame, cost: CfdCost, capital: float = 1500.0, expos
         eq = eq + pnl
         rows.append({"date": day, "qty": qty, "pnl_eur": pnl, "equity": eq,
                      "ret": pnl / prev if prev > 0 else 0.0})
+    if not rows:
+        return pd.DataFrame(columns=["qty", "pnl_eur", "equity", "ret"], index=pd.DatetimeIndex([], name="date"))
     return pd.DataFrame(rows).set_index("date")
 
 

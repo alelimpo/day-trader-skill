@@ -152,6 +152,35 @@ class Engine(unittest.TestCase):
         self.assertGreater(eur.equity.iloc[-1], 1500)
         self.assertTrue(np.allclose((traded.qty * 10).round(), traded.qty * 10))
 
+    def test_hourly_yahoo_bars_close_the_session_at_1730(self):
+        # Yahoo a 60 minuti: barre 09:00 ... 16:00 e l'ultima, 17:00, che chiude alle 17:30
+        idx = pd.date_range("2026-11-30 09:00", "2026-11-30 17:00", freq="60min", tz=data.TZ)
+        day = pd.DataFrame({"open": np.arange(9.0), "close": np.arange(9.0) + 0.5}, index=idx)
+        self.assertEqual(price_at(day, dt.time(17, 0), 60), 8.0)
+        self.assertEqual(price_at(day, dt.time(17, 30), 60, session_end=True), 8.5)
+        self.assertTrue(np.isnan(price_at(day, dt.time(17, 30), 60)))
+        self.assertTrue(np.isnan(price_at(day, dt.time(9, 30), 60)))
+
+    def test_hourly_run_end_to_end(self):
+        from research.momentum import run
+        bars = data.resample(synthetic(days=120, beta=3.0, seed=5), 60).between_time("09:00", "17:00")
+        bars.attrs["freq_min"] = 60
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "h.csv")
+            with open(p, "wb") as fh:
+                fh.write(data.to_csv_bytes(bars))
+            self.assertEqual(run.main(["--market", "IT40", "--source", "csv", "--csv", p, "--freq", "60",
+                                       "--out", d]), 0)
+            with open(os.path.join(d, "IT40_csv_60m", "summary.json")) as fh:
+                rep = json.load(fh)
+        self.assertGreater(rep["scenarios"]["base"]["primary"]["trades"], 50)
+
+    def test_empty_trades_do_not_crash(self):
+        tr = trades(self.rnd, daily_table(self.rnd).iloc[:10], Variant("first30"), SAXO["GER40"])
+        self.assertTrue(tr.empty)
+        self.assertTrue(simulate_eur(tr, SAXO["GER40"]).empty)
+        metrics.summarize(tr, simulate_eur(tr, SAXO["GER40"]), 1500)
+
     def test_holidays_are_dropped(self):
         bars = synthetic(days=5, start="2024-12-23")   # 23, 24, 25, 26, 27 dicembre
         tab = daily_table(bars)

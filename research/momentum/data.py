@@ -102,13 +102,19 @@ def load_dukascopy(symbol: str, start: str, end: str, cache: str = "data_cache",
     if symbol not in DUKASCOPY:
         raise ValueError(f"simbolo Dukascopy non previsto: {symbol}")
     _, divisor = DUKASCOPY[symbol]
-    days = [d.date() for d in pd.bdate_range(start, end)]
+    from bridge.market.calendar import is_trading_day
+    days = [d.date() for d in pd.bdate_range(start, end) if is_trading_day(d.date())]
     jobs = [(d, s) for d in days for s in ("BID", "ASK")]
     out = {}
+    failed = []
 
     def one(job):
         d, s = job
-        return job, _duka_day(symbol, s, d, cache)
+        try:
+            return job, _duka_day(symbol, s, d, cache)
+        except RuntimeError as e:   # un giorno che non scende non deve fermare anni di download
+            failed.append((d, s, str(e)))
+            return job, b""
 
     done = 0
     with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -117,6 +123,11 @@ def load_dukascopy(symbol: str, start: str, end: str, cache: str = "data_cache",
             done += 1
             if progress and (done % 100 == 0 or done == len(jobs)):
                 print(f"  {symbol}: {done}/{len(jobs)} file", flush=True)
+    if len(failed) > 0.02 * len(jobs):
+        raise RuntimeError(f"{symbol}: {len(failed)} file su {len(jobs)} non scaricati, es. {failed[0][2]}")
+    if failed:
+        print(f"  {symbol}: {len(failed)} file non scaricati, giorni saltati: "
+              f"{sorted({str(d) for d, _, _ in failed})[:10]}", flush=True)
     frames = []
     for d in days:
         bid = decode_bi5_candles(out[(d, "BID")], d, divisor)
@@ -137,7 +148,7 @@ def load_dukascopy(symbol: str, start: str, end: str, cache: str = "data_cache",
     med = float(df.close.median())
     if not lo <= med <= hi:
         raise RuntimeError(f"{symbol}: prezzo mediano {med} fuori da {lo}-{hi}, divisore {divisor} sbagliato?")
-    df.attrs.update(freq_min=1, source=f"Dukascopy {symbol} (CFD, minuti, bid/ask)")
+    df.attrs.update(freq_min=1, source=f"Dukascopy {symbol} (CFD, minuti, bid/ask)", missing_files=len(failed))
     return df
 
 
