@@ -48,7 +48,8 @@ def load(args) -> pd.DataFrame:
 
 def variants_for(freq: int):
     if freq >= 60:
-        return grid(signals=("first60", "on_first60"), windows=(("17:00", "17:30"),)), \
+        # con le barre orarie non c'e' il prezzo delle 16:30: niente conferma r12
+        return grid(signals=("first60", "on_first60"), r12=(False,), windows=(("17:00", "17:30"),)), \
             Variant("on_first60", 0.0, False, "17:00", "17:30")
     if freq > 10:
         return grid(windows=(("17:00", "17:30"),)), Variant("on_first30", 0.0, False, "17:00", "17:30")
@@ -126,7 +127,7 @@ def main(argv=None) -> int:
 
         # scelta in-sample, giudizio out-of-sample
         is_rows = {n: metrics.summarize(tr[tr.index < cut]) for n, (tr, _) in keep.items()}
-        best = max(is_rows, key=lambda n: is_rows[n]["sharpe"])
+        best = max((n for n in is_rows if is_rows[n]["trades"] > 0), key=lambda n: is_rows[n]["sharpe"])
         tr_best = keep[best][0]
         oos_best = metrics.summarize(tr_best[tr_best.index >= cut])
         tr_p, eur_p = keep[primary.name]
