@@ -39,7 +39,8 @@ DUKA_SYMBOL = {"GER40": "DEUIDXEUR", "EU50": "EUSIDXEUR"}
 
 def load(args) -> pd.DataFrame:
     if args.source == "dukascopy":
-        return data.load_dukascopy(DUKA_SYMBOL[args.market], args.start, args.end, cache=args.cache)
+        return data.load_dukascopy(DUKA_SYMBOL[args.market], args.start, args.end, cache=args.cache,
+                                   workers=args.workers)
     if args.source == "yahoo":
         return data.load_yahoo(args.ticker, args.interval, args.range, cache=args.cache)
     return data.load_csv(args.csv, args.freq)
@@ -82,9 +83,13 @@ def main(argv=None) -> int:
     ap.add_argument("--exposure", type=float, default=1.5)
     ap.add_argument("--stop-k", type=float, default=0.0, help="prova anche la variante primaria con questo stop")
     ap.add_argument("--cache", default="data_cache")
+    ap.add_argument("--workers", type=int, default=16, help="download Dukascopy in parallelo")
+    ap.add_argument("--timeout", type=float, default=None, help="secondi per file scaricato (default 120)")
     ap.add_argument("--out", default="research/momentum/results")
     args = ap.parse_args(argv)
 
+    if args.timeout:
+        data.TIMEOUT_S = args.timeout
     bars = load(args)
     if args.bar:
         bars = data.resample(bars, args.bar)

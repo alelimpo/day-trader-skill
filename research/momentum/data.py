@@ -62,12 +62,15 @@ def decode_bi5_candles(raw: bytes, day_utc: dt.date, divisor: float) -> pd.DataF
     return df
 
 
+TIMEOUT_S = float(os.environ.get("BACKTEST_TIMEOUT_S", "120"))
+
+
 def _get(url: str, retries: int = 4) -> bytes:
     last = None
     for k in range(retries):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
             if e.code == 404:
@@ -112,7 +115,7 @@ def load_dukascopy(symbol: str, start: str, end: str, cache: str = "data_cache",
         for (d, s), raw in ex.map(one, jobs):
             out[(d, s)] = raw
             done += 1
-            if progress and done % 500 == 0:
+            if progress and (done % 100 == 0 or done == len(jobs)):
                 print(f"  {symbol}: {done}/{len(jobs)} file", flush=True)
     frames = []
     for d in days:
