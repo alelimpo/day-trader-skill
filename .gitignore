@@ -7,3 +7,6 @@ bridge/config/limits.json
 logs/
 bridge/config/saxo.local.json
 bridge/config/saxo.tokens.json
+
+# dati scaricati dal backtest
+data_cache/
