@@ -23,7 +23,7 @@ UA = "Mozilla/5.0 (research backtest)"
 TIMEOUT = float(os.environ.get("ALT_TIMEOUT_S", "60"))
 
 
-def _get(url: str, retries: int = 4) -> bytes:
+def _get(url: str, retries: int = 6) -> bytes:
     last = None
     for k in range(retries):
         try:
@@ -34,6 +34,9 @@ def _get(url: str, retries: int = 4) -> bytes:
             if e.code == 404:
                 return b""
             last = e
+            if e.code == 429:          # limite di richieste: attesa lunga
+                time.sleep(30 * (k + 1))
+                continue
         except Exception as e:  # rete instabile: riprova
             last = e
         time.sleep(1.5 * (k + 1))
@@ -135,4 +138,19 @@ def load_dukascopy_hourly(symbol: str, start: str, end: str, cache: str = "data_
     flat = (df.high == df.low)
     df = df[~flat]
     print(f"{symbol}: {len(df)} barre 1h, {df.index[0]:%Y-%m-%d} -> {df.index[-1]:%Y-%m-%d}", flush=True)
+    return df
+
+
+def load_yahoo_fx(symbol: str, range_: str = "730d", interval: str = "60m") -> pd.DataFrame:
+    """Barre orarie Yahoo (circa 2 anni), senza spread: alternativa rapida a Dukascopy."""
+    import json
+    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}=X"
+           f"?interval={interval}&range={range_}")
+    js = json.loads(_get(url))["chart"]["result"][0]
+    q = js["indicators"]["quote"][0]
+    idx = pd.to_datetime(js["timestamp"], unit="s", utc=True)
+    df = pd.DataFrame({k: q[k] for k in ("open", "high", "low", "close")}, index=idx).dropna()
+    df = df[(df.index.minute == 0)]
+    df["spread"] = float("nan")
+    print(f"{symbol}: {len(df)} barre 1h Yahoo, {df.index[0]:%Y-%m-%d} -> {df.index[-1]:%Y-%m-%d}", flush=True)
     return df

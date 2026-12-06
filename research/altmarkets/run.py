@@ -99,7 +99,10 @@ def run_crypto(args) -> list[dict]:
 def run_fx(args) -> list[dict]:
     rows = []
     for sym in FX_SPREAD_PIPS:
-        df = data.load_dukascopy_hourly(sym, "2016-01", args.end, cache=args.cache, workers=args.workers)
+        if args.fx_source == "yahoo":
+            df = data.load_yahoo_fx(sym)
+        else:
+            df = data.load_dukascopy_hourly(sym, "2016-01", args.end, cache=args.cache, workers=args.workers)
         df = df[df.index.dayofweek < 5]
         med_px = df.close.median()
         side = (FX_SPREAD_PIPS[sym] / 2 + 0.1) * pip(sym) / med_px
@@ -122,7 +125,7 @@ def run_fx(args) -> list[dict]:
                 r = metrics(f"fx|{sym}|{k}", d, side * mult, FX_CARRY_DAY * mult)
                 r["costs"] = cname
                 rows.append(r)
-        print(f"{sym}: spread Dukascopy mediano {df.spread.median() / pip(sym):.2f} pip, "
+        print(f"{sym}: spread fonte mediano {df.spread.median() / pip(sym):.2f} pip, "
               f"costo per lato usato {side * 1e4:.2f} bp", flush=True)
     return rows
 
@@ -133,6 +136,7 @@ def main(argv=None) -> int:
     ap.add_argument("--end", default=(pd.Timestamp.today() - pd.offsets.MonthBegin(1)).strftime("%Y-%m"),
                     help="ultimo mese (i file mensili Binance escono a mese chiuso)")
     ap.add_argument("--cache", default="data_cache")
+    ap.add_argument("--fx-source", choices=("dukascopy", "yahoo"), default="dukascopy")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", default=os.path.join("research", "altmarkets", "results"))
     a = ap.parse_args(argv)
@@ -142,7 +146,8 @@ def main(argv=None) -> int:
     for p in parts:
         rows = run_crypto(a) if p == "crypto" else run_fx(a)
         tab = pd.DataFrame(rows)
-        tab.to_csv(os.path.join(a.out, f"summary_{p}.csv"), index=False)
+        tag = f"{p}_yahoo" if p == "fx" and a.fx_source == "yahoo" else p
+        tab.to_csv(os.path.join(a.out, f"summary_{tag}.csv"), index=False)
         print(f"\n===== {p.upper()} ({len(tab)} righe; prove totali = {len(tab)}, attenzione al data mining) =====")
         print(tab.drop(columns=["from"]).to_string(index=False), flush=True)
     return 0
